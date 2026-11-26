@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ブラウザ直接 YouTube RTMP配信ツール</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      background-color: #121212;
+      color: #ffffff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 30px 20px;
+      margin: 0;
+    }
+    .card {
+      background-color: #1e1e1e;
+      padding: 24px;
+      border-radius: 12px;
+      width: 100%;
+      max-width: 720px;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+    }
+    h1 {
+      font-size: 1.4rem;
+      margin-top: 0;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .status-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background-color: #666;
+      display: inline-block;
+    }
+    .status-dot.live {
+      background-color: #ff0000;
+      box-shadow: 0 0 8px #ff0000;
+    }
+    video {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background-color: #000;
+      border-radius: 8px;
+      margin-bottom: 16px;
+      object-fit: cover;
+    }
+    .form-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    label {
+      font-size: 0.9rem;
+      color: #bbb;
+    }
+    input[type="password"], input[type="text"] {
+      padding: 10px 12px;
+      border-radius: 6px;
+      border: 1px solid #333;
+      background-color: #121212;
+      color: #fff;
+      font-size: 1rem;
+    }
+    .btn-group {
+      display: flex;
+      gap: 12px;
+    }
+    button {
+      flex: 1;
+      padding: 12px;
+      font-size: 1rem;
+      font-weight: bold;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: opacity 0.2s;
+    }
+    button:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+    #start-btn {
+      background-color: #ff0000;
+      color: white;
+    }
+    #stop-btn {
+      background-color: #444;
+      color: white;
+    }
+    .log {
+      margin-top: 16px;
+      padding: 10px;
+      background-color: #000;
+      border-radius: 6px;
+      font-family: monospace;
+      font-size: 0.85rem;
+      color: #0f0;
+      min-height: 40px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="card">
+    <h1><span id="status-dot" class="status-dot"></span>ブラウザ直接 YouTube RTMP配信</h1>
+
+    <video id="preview" autoplay muted playsinline></video>
+
+    <div class="form-group">
+      <label for="stream-key">YouTube ストリームキー（YouTube Studioのライブ配信管理画面から取得）</label>
+      <input type="password" id="stream-key" placeholder="xxxx-xxxx-xxxx-xxxx-xxxx">
+    </div>
+
+    <div class="btn-group">
+      <button id="start-btn" onclick="startStreaming()">配信開始</button>
+      <button id="stop-btn" onclick="stopStreaming()" disabled>配信停止</button>
+    </div>
+
+    <div class="log" id="log">待機中：カメラを準備しています...</div>
+  </div>
+
+  <script>
+    const previewVideo = document.getElementById('preview');
+    const startBtn = document.getElementById('start-btn');
+    const stopBtn = document.getElementById('stop-btn');
+    const statusDot = document.getElementById('status-dot');
+    const logEl = document.getElementById('log');
+
+    let mediaStream = null;
+    let mediaRecorder = null;
+    let ws = null;
+
+    function log(msg) {
+      logEl.textContent = msg;
+    }
+
+    // 1. ページ読み込み時にカメラとマイクを起動
+    async function initCamera() {
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({
+          video: { width: 1280, height: 720, frameRate: 30 },
+          audio: true
+        });
+        previewVideo.srcObject = mediaStream;
+        log('カメラ・マイクの準備完了。ストリームキーを入力して配信できます。');
+      } catch (err) {
+        log('エラー: カメラまたはマイクへのアクセスが拒否されました (' + err.message + ')');
+      }
+    }
+
+    // 2. 配信開始処理
+    function startStreaming() {
+      const streamKey = document.getElementById('stream-key').value.trim();
+      if (!streamKey) {
+        alert('YouTubeのストリームキーを入力してください。');
+        return;
+      }
+
+      // 中継サーバー(server.js)へWebSocket接続
+      ws = new WebSocket('ws://localhost:8080');
+
+      ws.onopen = () => {
+        log('サーバー接続成功。YouTubeへ映像を送信中...');
+        statusDot.classList.add('live');
+        startBtn.disabled = true;
+        stopBtn.disabled = false;
+
+        // サーバーへストリームキーを送信してFFmpegを起動させる
+        ws.send(JSON.stringify({ type: 'start', streamKey: streamKey }));
+
+        // ブラウザの映像・音声を録画（チャンク化）して送信
+        const options = { mimeType: 'video/webm; codecs=vp8,opus' };
+        mediaRecorder = new MediaRecorder(mediaStream, options);
+
+        mediaRecorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0 && ws.readyState === WebSocket.OPEN) {
+            ws.send(event.data);
+          }
+        };
+
+        // 500ミリ秒ごとに映像データをサーバーへ送信
+        mediaRecorder.start(500);
+      };
+
+      ws.onerror = () => {
+        log('エラー: 中継サーバー(ws://localhost:8080)に接続できません。node server.js が起動しているか確認してください。');
+      };
+
+      ws.onclose = () => {
+        stopStreaming();
+        log('サーバーとの接続が終了しました。');
+      };
+    }
+
+    // 3. 配信停止処理
+    function stopStreaming() {
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+      }
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.close();
+      }
+      statusDot.classList.remove('live');
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+      log('配信を停止しました。');
+    }
+
+    initCamera();
+  </script>
+
+</body>
+</html>
