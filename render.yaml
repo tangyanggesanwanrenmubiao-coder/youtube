@@ -1,0 +1,13 @@
+services:
+  - type: worker
+    name: youtube-channel-helper
+    runtime: node
+    plan: 0.5c-512mb
+    region: singapore
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: DISCORD_TOKEN
+        sync: false
+      - key: DISCORD_CLIENT_ID
+        value: "1588058044070371440"
